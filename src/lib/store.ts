@@ -470,6 +470,33 @@ export async function getLogs(limit = 200): Promise<StockLog[]> {
   }));
 }
 
+export async function getLogsForStone(stoneId: string, limit = 200): Promise<StockLog[]> {
+  const { data, error } = await supabase
+    .from('stock_logs')
+    .select('id, stone_id, stone_name, field, old_value, new_value, created_at, user_email, profiles(full_name, email)')
+    .eq('stone_id', stoneId)
+    .order('created_at', { ascending: false })
+    .limit(limit);
+  if (error) throw error;
+  type Row = {
+    id: string; stone_id: string | null; stone_name: string;
+    field: string; old_value: string; new_value: string; created_at: string;
+    user_email: string | null;
+    profiles: { full_name: string | null; email: string | null } | null;
+  };
+  return ((data as unknown as Row[]) ?? []).map(l => ({
+    id: l.id,
+    stoneId: l.stone_id,
+    stoneName: l.stone_name,
+    field: l.field,
+    oldValue: l.old_value,
+    newValue: l.new_value,
+    timestamp: l.created_at,
+    userName: l.profiles?.full_name?.trim() || l.profiles?.email || l.user_email || 'Unknown',
+    userEmail: l.profiles?.email || l.user_email || '',
+  }));
+}
+
 // =========================================
 // Invoices
 // =========================================

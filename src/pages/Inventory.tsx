@@ -1,16 +1,19 @@
 import { useState, useMemo, useRef } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { Search, Plus, Filter, Package, Edit2, Trash2, X, ImageIcon, Loader2, ArrowUpDown, Upload, Download, AlertCircle, CheckSquare, ImagePlus, Lock } from "lucide-react";
+import { Search, Plus, Filter, Package, Edit2, Trash2, X, ImageIcon, Loader2, ArrowUpDown, Upload, Download, AlertCircle, CheckSquare, ImagePlus, Lock, Clock, ArrowUp, ArrowDown, History as HistoryIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import AppLayout from "@/components/layout/AppLayout";
 import { StoneItem, BulkStoneInput, uploadStoneImage } from "@/lib/store";
 import { useStones, useUpdateStone, useDeleteStone, useBulkAddStones, useBulkDeleteStones } from "@/lib/hooks/useStones";
 import { useLocations } from "@/lib/hooks/useLocations";
+import { useStoneLogs } from "@/lib/hooks/useLogs";
+import { StockLog } from "@/lib/store";
 import { parseSearchQuery } from "@/lib/searchQuery";
 import { parseCsv, buildTemplateCsv } from "@/lib/csv";
 import { toast } from "sonner";
@@ -48,6 +51,135 @@ function Thumb({ src, name, size = "h-12 w-12" }: { src?: string; name: string; 
   );
 }
 
+// Parse the leading numeric portion of a stock_log value (server writes e.g. "148 (invoice INV-1001)")
+function parseLeadingNumber(s: string): number | null {
+  const m = s?.match(/^-?\d+(?:\.\d+)?/);
+  if (!m) return null;
+  const n = parseFloat(m[0]);
+  return Number.isFinite(n) ? n : null;
+}
+
+// Pull the source hint from the new_value string, e.g. "148 (invoice INV-1001)" → "Dispatch INV-1001"
+function parseSourceHint(newValue: string): { label: string; kind: "dispatch" | "return" | "manual" } | null {
+  const inv = newValue?.match(/invoice\s+([A-Z0-9-]+)/i);
+  if (inv) return { label: `Dispatch ${inv[1]}`, kind: "dispatch" };
+  const ret = newValue?.match(/return\s+([A-Z0-9-]+)/i);
+  if (ret) return { label: `Return ${ret[1]}`, kind: "return" };
+  return null;
+}
+
+function formatWhen(iso: string): string {
+  const d = new Date(iso);
+  const diffMs = Date.now() - d.getTime();
+  const mins = Math.floor(diffMs / 60000);
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  if (days < 7) return `${days}d ago`;
+  return d.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
+}
+
+function StoneHistory({ stoneId }: { stoneId: string }) {
+  const { data: logs = [], isLoading } = useStoneLogs(stoneId, 100);
+
+  // Show quantity events primarily; also surface creation event so the timeline starts somewhere.
+  const events = useMemo(() => {
+    return (logs as StockLog[]).filter(l => l.field === "quantity" || l.field === "created");
+  }, [logs]);
+
+  if (isLoading) {
+    return (
+      <div className="flex items-center gap-2 text-xs text-muted-foreground py-3">
+        <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading history…
+      </div>
+    );
+  }
+
+  if (events.length === 0) {
+    return (
+      <div className="text-xs text-muted-foreground py-3">
+        No stock movements yet. Once you dispatch or return this item, its history appears here.
+      </div>
+    );
+  }
+
+  return (
+    <div className="divide-y divide-border max-h-64 overflow-y-auto -mx-1 pr-1">
+      {events.map(ev => {
+        if (ev.field === "created") {
+          return (
+            <div key={ev.id} className="py-2.5 px-1 flex items-start gap-3">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-secondary text-muted-foreground mt-0.5">
+                <Plus className="h-3.5 w-3.5" />
+              </span>
+              <div className="flex-1 min-w-0">
+                <p className="text-sm text-foreground">Stone added</p>
+                <p className="text-[11px] text-muted-foreground mt-0.5">
+                  {formatWhen(ev.timestamp)} · {ev.userName || "Unknown"}
+                </p>
+              </div>
+            </div>
+          );
+        }
+
+        const oldN = parseLeadingNumber(ev.oldValue);
+        const newN = parseLeadingNumber(ev.newValue);
+        const delta = oldN !== null && newN !== null ? newN - oldN : null;
+        const isAdd = delta !== null && delta > 0;
+        const isDeduct = delta !== null && delta < 0;
+        const source = parseSourceHint(ev.newValue);
+
+        return (
+          <div key={ev.id} className="py-2.5 px-1 flex items-start gap-3">
+            <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full mt-0.5 ${
+              isAdd ? "bg-emerald-100 text-emerald-700"
+              : isDeduct ? "bg-red-100 text-red-700"
+              : "bg-secondary text-muted-foreground"
+            }`}>
+              {isAdd ? <ArrowUp className="h-3.5 w-3.5" />
+                : isDeduct ? <ArrowDown className="h-3.5 w-3.5" />
+                : <Clock className="h-3.5 w-3.5" />}
+            </span>
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                {delta !== null ? (
+                  <span className={`font-display font-bold text-sm ${isAdd ? "text-emerald-700" : isDeduct ? "text-red-700" : "text-foreground"}`}>
+                    {isAdd ? "+" : ""}{delta}
+                  </span>
+                ) : (
+                  <span className="text-sm font-semibold text-foreground">quantity change</span>
+                )}
+                {oldN !== null && newN !== null && (
+                  <span className="text-xs text-muted-foreground">
+                    {oldN} → <span className="font-semibold text-foreground">{newN}</span>
+                  </span>
+                )}
+                {source && (
+                  <span className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${
+                    source.kind === "dispatch" ? "bg-red-50 text-red-700"
+                    : source.kind === "return"  ? "bg-emerald-50 text-emerald-700"
+                    : "bg-secondary text-muted-foreground"
+                  }`}>
+                    {source.label}
+                  </span>
+                )}
+                {!source && (
+                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-secondary text-muted-foreground font-semibold">Manual</span>
+                )}
+              </div>
+              <p className="text-[11px] text-muted-foreground mt-0.5">
+                {formatWhen(ev.timestamp)} · {ev.userName || "Unknown"}
+              </p>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 export default function InventoryPage() {
   const [searchParams] = useSearchParams();
   const { data: stones = [], isLoading } = useStones();
@@ -63,6 +195,7 @@ export default function InventoryPage() {
   const [importFileName, setImportFileName] = useState("");
   const [selectMode, setSelectMode] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [dialogTab, setDialogTab] = useState<"history" | "edit">("history");
 
   function toggleSelect(id: string) {
     setSelected(prev => {
@@ -107,10 +240,13 @@ export default function InventoryPage() {
   const [editUploading, setEditUploading] = useState(false);
   const editFileRef = useRef<HTMLInputElement>(null);
 
-  function openEdit(s: StoneItem) {
+  function openItem(s: StoneItem, tab: "history" | "edit" = "history") {
     setEditItem(s);
+    setDialogTab(tab);
     setEditForm({ name: s.name, size: s.size, packing: s.packing, quantity: String(s.quantity), location: s.location, notes: s.notes, image: s.image ?? "" });
   }
+  const openEdit = (s: StoneItem) => openItem(s, "edit");
+  const openHistory = (s: StoneItem) => openItem(s, "history");
   function setEditField(key: string, val: string) { setEditForm(f => ({ ...f, [key]: val })); }
 
   async function handleEditImage(e: React.ChangeEvent<HTMLInputElement>) {
@@ -409,8 +545,8 @@ export default function InventoryPage() {
                   {filtered.map(s => (
                     <tr
                       key={s.id}
-                      className={`transition-colors group ${selectMode ? "cursor-pointer" : ""} ${selected.has(s.id) ? "bg-accent/5" : "hover:bg-secondary/30"}`}
-                      onClick={selectMode ? () => toggleSelect(s.id) : undefined}
+                      className={`transition-colors group cursor-pointer ${selected.has(s.id) ? "bg-accent/5" : "hover:bg-secondary/30"}`}
+                      onClick={() => selectMode ? toggleSelect(s.id) : openHistory(s)}
                     >
                       {selectMode && (
                         <td className="px-3 py-2">
@@ -439,8 +575,8 @@ export default function InventoryPage() {
                       <td className="px-4 py-3">
                         {!selectMode && (
                           <div className="flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                            <button onClick={() => openEdit(s)} className="p-1.5 rounded-lg hover:bg-secondary text-muted-foreground hover:text-foreground"><Edit2 className="h-3.5 w-3.5" /></button>
-                            <button onClick={() => handleDelete(s.id)} className="p-1.5 rounded-lg hover:bg-destructive/10 text-muted-foreground hover:text-destructive"><Trash2 className="h-3.5 w-3.5" /></button>
+                            <button onClick={e => { e.stopPropagation(); openEdit(s); }} className="p-1.5 rounded-lg hover:bg-secondary text-muted-foreground hover:text-foreground"><Edit2 className="h-3.5 w-3.5" /></button>
+                            <button onClick={e => { e.stopPropagation(); handleDelete(s.id); }} className="p-1.5 rounded-lg hover:bg-destructive/10 text-muted-foreground hover:text-destructive"><Trash2 className="h-3.5 w-3.5" /></button>
                           </div>
                         )}
                       </td>
@@ -455,8 +591,10 @@ export default function InventoryPage() {
               {filtered.map(s => (
                 <div
                   key={s.id}
-                  className={`glass-card rounded-xl p-3 flex gap-3 transition-colors ${selectMode ? "cursor-pointer" : ""} ${selected.has(s.id) ? "ring-2 ring-accent bg-accent/5" : ""}`}
-                  onClick={selectMode ? () => toggleSelect(s.id) : undefined}
+                  role="button"
+                  tabIndex={0}
+                  className={`glass-card rounded-xl p-3 flex gap-3 transition-colors cursor-pointer ${selected.has(s.id) ? "ring-2 ring-accent bg-accent/5" : ""}`}
+                  onClick={() => selectMode ? toggleSelect(s.id) : openHistory(s)}
                 >
                   {selectMode && (
                     <div className="flex items-center">
@@ -478,11 +616,11 @@ export default function InventoryPage() {
                       </div>
                       {!selectMode && (
                         <div className="flex items-center gap-1 -mr-1">
-                          <button onClick={() => openEdit(s)} className="p-1.5 text-muted-foreground">
+                          <button onClick={e => { e.stopPropagation(); openEdit(s); }} className="p-1.5 text-muted-foreground">
                             <Edit2 className="h-4 w-4" />
                           </button>
                           <button
-                            onClick={() => { if (window.confirm(`Delete ${s.name}? This can't be undone.`)) handleDelete(s.id); }}
+                            onClick={e => { e.stopPropagation(); if (window.confirm(`Delete ${s.name}? This can't be undone.`)) handleDelete(s.id); }}
                             className="p-1.5 text-muted-foreground hover:text-destructive"
                           >
                             <Trash2 className="h-4 w-4" />
@@ -507,14 +645,51 @@ export default function InventoryPage() {
         )}
       </div>
 
-      {/* Edit Dialog — full form matching Add New Stone */}
+      {/* Item Dialog — History (default) + Edit tabs */}
       <Dialog open={!!editItem} onOpenChange={(o) => { if (!o) setEditItem(null); }}>
         <DialogContent className="rounded-2xl max-w-lg max-h-[90vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle className="font-display">Edit Stone</DialogTitle>
+            <DialogTitle className="font-display truncate">{editItem?.name ?? "Item"}</DialogTitle>
           </DialogHeader>
           {editItem && (
-            <div className="space-y-5">
+            <Tabs value={dialogTab} onValueChange={(v) => setDialogTab(v as "history" | "edit")} className="w-full">
+              <TabsList className="grid w-full grid-cols-2 rounded-xl h-10 mb-4">
+                <TabsTrigger value="history" className="rounded-lg gap-1.5">
+                  <HistoryIcon className="h-3.5 w-3.5" /> History
+                </TabsTrigger>
+                <TabsTrigger value="edit" className="rounded-lg gap-1.5">
+                  <Edit2 className="h-3.5 w-3.5" /> Edit
+                </TabsTrigger>
+              </TabsList>
+
+              {/* History tab */}
+              <TabsContent value="history" className="mt-0 space-y-4">
+                <div className="flex items-center gap-3 p-3 rounded-xl border border-border bg-card">
+                  <Thumb src={editItem.image} name={editItem.name} />
+                  <div className="flex-1 min-w-0">
+                    <p className="text-xs text-muted-foreground">{editItem.size}{editItem.packing ? ` · ${editItem.packing}` : ""} · {editItem.location}</p>
+                    <p className="text-[11px] text-muted-foreground mt-0.5">Current stock</p>
+                  </div>
+                  <span className={`font-display font-bold text-xl ${editItem.quantity <= 5 ? "text-destructive" : "text-foreground"}`}>{editItem.quantity}</span>
+                </div>
+                <div>
+                  <Label className="text-xs font-semibold text-muted-foreground mb-2 block">
+                    Movements
+                  </Label>
+                  <div className="rounded-xl border border-border bg-card p-2">
+                    <StoneHistory stoneId={editItem.id} />
+                  </div>
+                </div>
+                <div className="flex justify-end gap-2 pt-2">
+                  <Button variant="outline" onClick={() => setEditItem(null)} className="rounded-xl">Close</Button>
+                  <Button onClick={() => setDialogTab("edit")} className="rounded-xl bg-accent text-accent-foreground hover:bg-accent/90">
+                    <Edit2 className="h-4 w-4 mr-1.5" /> Edit item
+                  </Button>
+                </div>
+              </TabsContent>
+
+              {/* Edit tab */}
+              <TabsContent value="edit" className="mt-0 space-y-5">
               {/* Image */}
               <div>
                 <Label className="text-xs font-semibold text-muted-foreground mb-1.5 block">Stone Image</Label>
@@ -599,9 +774,10 @@ export default function InventoryPage() {
                 <Button onClick={handleEditSave} disabled={updateStone.isPending || editUploading} className="flex-1 bg-accent text-accent-foreground hover:bg-accent/90 rounded-xl">
                   {updateStone.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : null}Save Changes
                 </Button>
-                <Button variant="outline" onClick={() => setEditItem(null)} className="rounded-xl">Cancel</Button>
+                <Button variant="outline" onClick={() => setDialogTab("history")} className="rounded-xl">Cancel</Button>
               </div>
-            </div>
+              </TabsContent>
+            </Tabs>
           )}
         </DialogContent>
       </Dialog>
