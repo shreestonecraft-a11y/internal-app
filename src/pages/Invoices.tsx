@@ -455,6 +455,30 @@ function NewInvoiceDialog({ open, onOpenChange, editing }: { open: boolean; onOp
 
   const totalQty = useMemo(() => items.reduce((s, it) => s + it.quantity, 0), [items]);
 
+  // Effective available stock per line = current stone qty + original qty on this
+  // invoice (already deducted when editing). Prevents overselling below zero.
+  const stoneMap = useMemo(() => new Map(allStones.map(s => [s.id, s])), [allStones]);
+  const originalQtyByStone = useMemo(() => {
+    const m = new Map<string, number>();
+    if (editing) {
+      editing.items.forEach(it => {
+        if (it.stoneId) m.set(it.stoneId, (m.get(it.stoneId) ?? 0) + it.quantity);
+      });
+    }
+    return m;
+  }, [editing]);
+  function availableFor(stoneId: string | undefined): number | null {
+    if (!stoneId) return null;
+    const s = stoneMap.get(stoneId);
+    if (!s) return null;
+    return s.quantity + (originalQtyByStone.get(stoneId) ?? 0);
+  }
+  function clampQty(stoneId: string | undefined, qty: number): number {
+    const avail = availableFor(stoneId);
+    const n = Math.max(0, qty);
+    return avail === null ? n : Math.min(avail, n);
+  }
+
   function addFromStone(s: StoneItem) {
     if (items.find(it => it.stoneId === s.id)) {
       toast.info("Already added — adjust the quantity instead");
@@ -483,13 +507,29 @@ function NewInvoiceDialog({ open, onOpenChange, editing }: { open: boolean; onOp
   }
 
   function adjustQty(id: string, delta: number) {
-    setItems(prev => prev.map(it => it.id === id ? { ...it, quantity: Math.max(0, it.quantity + delta) } : it));
+    setItems(prev => prev.map(it => {
+      if (it.id !== id) return it;
+      const next = clampQty(it.stoneId, it.quantity + delta);
+      if (delta > 0 && next === it.quantity) toast.info("At available stock");
+      return { ...it, quantity: next };
+    }));
   }
 
   function handleCreate(downloadAfter: boolean) {
     // Filter out items with zero qty (blank input) before submit.
     const itemsToSubmit = items.filter(it => it.quantity > 0);
     if (itemsToSubmit.length === 0) { toast.error("Enter a quantity for at least one item"); return; }
+
+    // Guard against overselling — should be prevented by clampQty above, but re-check.
+    const over = itemsToSubmit.find(it => {
+      const avail = availableFor(it.stoneId);
+      return avail !== null && it.quantity > avail;
+    });
+    if (over) {
+      const avail = availableFor(over.stoneId) ?? 0;
+      toast.error(`${over.name}: only ${avail} in stock`);
+      return;
+    }
 
     const payload = {
       number: number.trim(),
@@ -569,7 +609,10 @@ function NewInvoiceDialog({ open, onOpenChange, editing }: { open: boolean; onOp
               </div>
             ) : (
               <div className="space-y-2">
-                {items.map(it => (
+                {items.map(it => {
+                  const avail = availableFor(it.stoneId);
+                  const atCap = avail !== null && it.quantity >= avail;
+                  return (
                   <div key={it.id} className="border border-border rounded-xl p-3 bg-card flex gap-3 items-center">
                     {it.image ? (
                       <img src={it.image} alt={it.name} className="h-12 w-12 rounded-lg object-cover flex-shrink-0" />
@@ -580,7 +623,10 @@ function NewInvoiceDialog({ open, onOpenChange, editing }: { open: boolean; onOp
                     )}
                     <div className="flex-1 min-w-0">
                       <p className="font-semibold text-sm text-foreground truncate">{it.name}</p>
-                      <p className="text-xs text-muted-foreground">{it.size}{it.packing ? ` · ${it.packing}` : ""}</p>
+                      <p className="text-xs text-muted-foreground">
+                        {it.size}{it.packing ? ` · ${it.packing}` : ""}
+                        {avail !== null && <span className={`ml-1 ${atCap ? "text-destructive font-semibold" : ""}`}>· stock {avail}</span>}
+                      </p>
                     </div>
                     <div className="flex items-center gap-1 flex-shrink-0">
                       <button type="button" onClick={() => adjustQty(it.id, -1)} className="h-8 w-8 rounded bg-secondary text-foreground text-sm font-bold hover:bg-destructive hover:text-destructive-foreground transition-colors">−</button>
@@ -588,6 +634,7 @@ function NewInvoiceDialog({ open, onOpenChange, editing }: { open: boolean; onOp
                         type="number"
                         inputMode="numeric"
                         min={0}
+                        max={avail ?? undefined}
                         placeholder="0"
                         // Blank when qty is 0 — easier on iPhone (no need to clear "1" first).
                         value={it.quantity || ""}
@@ -595,17 +642,21 @@ function NewInvoiceDialog({ open, onOpenChange, editing }: { open: boolean; onOp
                           const v = e.target.value;
                           if (v === "") { updateItem(it.id, { quantity: 0 }); return; }
                           const n = parseInt(v, 10);
-                          updateItem(it.id, { quantity: isNaN(n) ? 0 : Math.max(0, n) });
+                          const parsed = isNaN(n) ? 0 : n;
+                          const clamped = clampQty(it.stoneId, parsed);
+                          if (avail !== null && parsed > avail) toast.error(`Only ${avail} in stock`);
+                          updateItem(it.id, { quantity: clamped });
                         }}
                         className="rounded-lg h-8 text-center text-sm font-bold w-16 px-1"
                       />
-                      <button type="button" onClick={() => adjustQty(it.id, 1)} className="h-8 w-8 rounded bg-secondary text-foreground text-sm font-bold hover:bg-success hover:text-success-foreground transition-colors">+</button>
+                      <button type="button" onClick={() => adjustQty(it.id, 1)} disabled={atCap} className="h-8 w-8 rounded bg-secondary text-foreground text-sm font-bold hover:bg-success hover:text-success-foreground transition-colors disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-secondary">+</button>
                     </div>
                     <button type="button" onClick={() => removeItem(it.id)} className="text-muted-foreground hover:text-destructive p-1 flex-shrink-0">
                       <X className="h-4 w-4" />
                     </button>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
