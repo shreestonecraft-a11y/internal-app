@@ -1,6 +1,6 @@
 import { useState, useMemo, useRef } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { Search, Plus, Filter, Package, Edit2, Trash2, X, ImageIcon, Loader2, ArrowUpDown, Upload, Download, AlertCircle, CheckSquare, ImagePlus, Lock, Clock, ArrowUp, ArrowDown, History as HistoryIcon } from "lucide-react";
+import { Search, Plus, Filter, Package, Edit2, Trash2, X, ImageIcon, Loader2, ArrowUpDown, Upload, Download, AlertCircle, CheckSquare, ImagePlus, Lock, PackagePlus, Clock, ArrowUp, ArrowDown, History as HistoryIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -14,6 +14,8 @@ import { useStones, useUpdateStone, useDeleteStone, useBulkAddStones, useBulkDel
 import { useLocations } from "@/lib/hooks/useLocations";
 import { useStoneLogs } from "@/lib/hooks/useLogs";
 import { StockLog } from "@/lib/store";
+import { parseSourceHint } from "@/lib/stockSource";
+import RestockDialog from "@/components/RestockDialog";
 import { parseSearchQuery } from "@/lib/searchQuery";
 import { parseCsv, buildTemplateCsv } from "@/lib/csv";
 import { toast } from "sonner";
@@ -59,15 +61,6 @@ function parseLeadingNumber(s: string): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-// Pull the source hint from the new_value string, e.g. "148 (invoice INV-1001)" → "Dispatch INV-1001"
-function parseSourceHint(newValue: string): { label: string; kind: "dispatch" | "return" | "manual" } | null {
-  const inv = newValue?.match(/invoice\s+([A-Z0-9-]+)/i);
-  if (inv) return { label: `Dispatch ${inv[1]}`, kind: "dispatch" };
-  const ret = newValue?.match(/return\s+([A-Z0-9-]+)/i);
-  if (ret) return { label: `Return ${ret[1]}`, kind: "return" };
-  return null;
-}
-
 function formatWhen(iso: string): string {
   const d = new Date(iso);
   const diffMs = Date.now() - d.getTime();
@@ -100,7 +93,7 @@ function StoneHistory({ stoneId }: { stoneId: string }) {
   if (events.length === 0) {
     return (
       <div className="text-xs text-muted-foreground py-3">
-        No stock movements yet. Once you dispatch or return this item, its history appears here.
+        No stock movements yet. Once you restock, dispatch or return this item, its history appears here.
       </div>
     );
   }
@@ -159,8 +152,7 @@ function StoneHistory({ stoneId }: { stoneId: string }) {
                 {source && (
                   <span className={`text-[10px] px-2 py-0.5 rounded-full font-semibold ${
                     source.kind === "dispatch" ? "bg-red-50 text-red-700"
-                    : source.kind === "return"  ? "bg-emerald-50 text-emerald-700"
-                    : "bg-secondary text-muted-foreground"
+                    : "bg-emerald-50 text-emerald-700"
                   }`}>
                     {source.label}
                   </span>
@@ -169,6 +161,7 @@ function StoneHistory({ stoneId }: { stoneId: string }) {
                   <span className="text-[10px] px-2 py-0.5 rounded-full bg-secondary text-muted-foreground font-semibold">Manual</span>
                 )}
               </div>
+              {source?.note && <p className="text-xs text-foreground mt-0.5 break-words">{source.note}</p>}
               <p className="text-[11px] text-muted-foreground mt-0.5">
                 {formatWhen(ev.timestamp)} · {ev.userName || "Unknown"}
               </p>
@@ -235,6 +228,7 @@ export default function InventoryPage() {
       : initialFilter === "incomplete" ? "incomplete"
       : "recent"
   );
+  const [restockItem, setRestockItem] = useState<StoneItem | null>(null);
   const [editItem, setEditItem] = useState<StoneItem | null>(null);
   const [editForm, setEditForm] = useState({ name: "", size: "", packing: "", quantity: "", location: "", notes: "", image: "" });
   const [editUploading, setEditUploading] = useState(false);
@@ -298,7 +292,7 @@ export default function InventoryPage() {
     if (!editForm.name.trim()) { toast.error("Stone name is required"); return; }
     if (!editForm.location) { toast.error("Select a location"); return; }
     // Guardrail: quantity is intentionally NOT included here.
-    // Stock can only change via Dispatch Notes (deduct) or Return Slips (add back).
+    // Stock can only change via Restock (add), Dispatch Notes (deduct) or Return Slips (add back).
     updateStone.mutate({
       id: editItem.id,
       updates: {
@@ -566,7 +560,7 @@ export default function InventoryPage() {
                       <td className="px-4 py-3 text-right">
                         <span
                           className={`text-sm font-display font-bold ${s.quantity <= 5 ? "text-destructive" : "text-foreground"}`}
-                          title="Quantity changes only via Dispatch or Return Slip"
+                          title="Quantity changes only via Restock, Dispatch or Return Slip"
                         >
                           {s.quantity}
                         </span>
@@ -575,6 +569,7 @@ export default function InventoryPage() {
                       <td className="px-4 py-3">
                         {!selectMode && (
                           <div className="flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                            <button onClick={e => { e.stopPropagation(); setRestockItem(s); }} title="Restock" aria-label={`Restock ${s.name}`} className="p-1.5 rounded-lg hover:bg-emerald-50 text-muted-foreground hover:text-emerald-700"><PackagePlus className="h-3.5 w-3.5" /></button>
                             <button onClick={e => { e.stopPropagation(); openEdit(s); }} className="p-1.5 rounded-lg hover:bg-secondary text-muted-foreground hover:text-foreground"><Edit2 className="h-3.5 w-3.5" /></button>
                             <button onClick={e => { e.stopPropagation(); handleDelete(s.id); }} className="p-1.5 rounded-lg hover:bg-destructive/10 text-muted-foreground hover:text-destructive"><Trash2 className="h-3.5 w-3.5" /></button>
                           </div>
@@ -616,6 +611,9 @@ export default function InventoryPage() {
                       </div>
                       {!selectMode && (
                         <div className="flex items-center gap-1 -mr-1">
+                          <button onClick={e => { e.stopPropagation(); setRestockItem(s); }} aria-label={`Restock ${s.name}`} className="p-1.5 text-emerald-700">
+                            <PackagePlus className="h-4 w-4" />
+                          </button>
                           <button onClick={e => { e.stopPropagation(); openEdit(s); }} className="p-1.5 text-muted-foreground">
                             <Edit2 className="h-4 w-4" />
                           </button>
@@ -632,7 +630,7 @@ export default function InventoryPage() {
                       <span className="text-[10px] px-2 py-0.5 rounded-full bg-secondary text-muted-foreground font-medium">{s.location}</span>
                       <span
                         className={`text-base font-display font-bold ${s.quantity <= 5 ? "text-destructive" : "text-foreground"}`}
-                        title="Quantity changes only via Dispatch or Return Slip"
+                        title="Quantity changes only via Restock, Dispatch or Return Slip"
                       >
                         Qty: {s.quantity}
                       </span>
@@ -682,8 +680,11 @@ export default function InventoryPage() {
                 </div>
                 <div className="flex justify-end gap-2 pt-2">
                   <Button variant="outline" onClick={() => setEditItem(null)} className="rounded-xl">Close</Button>
-                  <Button onClick={() => setDialogTab("edit")} className="rounded-xl bg-accent text-accent-foreground hover:bg-accent/90">
+                  <Button variant="outline" onClick={() => setDialogTab("edit")} className="rounded-xl">
                     <Edit2 className="h-4 w-4 mr-1.5" /> Edit item
+                  </Button>
+                  <Button onClick={() => setRestockItem(editItem)} className="rounded-xl bg-accent text-accent-foreground hover:bg-accent/90">
+                    <PackagePlus className="h-4 w-4 mr-1.5" /> Restock
                   </Button>
                 </div>
               </TabsContent>
@@ -751,7 +752,7 @@ export default function InventoryPage() {
                   className="rounded-xl bg-secondary/60 cursor-not-allowed text-muted-foreground"
                 />
                 <p className="text-[11px] text-muted-foreground mt-1.5 leading-relaxed">
-                  Quantity can only change through a <span className="font-semibold text-foreground">Dispatch Note</span> (deduct) or <span className="font-semibold text-emerald-600">Return Slip</span> (add back). Go to <span className="font-semibold text-foreground">Invoices</span> to create one.
+                  New stock arrived? <button type="button" onClick={() => setRestockItem(editItem)} className="font-semibold text-emerald-600 underline">Restock</button> this item. Otherwise quantity only changes through a <span className="font-semibold text-foreground">Dispatch Note</span> (deduct) or <span className="font-semibold text-emerald-600">Return Slip</span> (add back), both under <span className="font-semibold text-foreground">Invoices</span>.
                 </p>
               </div>
 
@@ -781,6 +782,16 @@ export default function InventoryPage() {
           )}
         </DialogContent>
       </Dialog>
+
+      <RestockDialog
+        stone={restockItem}
+        onClose={() => setRestockItem(null)}
+        // The item dialog holds a snapshot — keep its quantity in step.
+        onRestocked={(id, quantity) => {
+          setEditItem(prev => prev?.id === id ? { ...prev, quantity } : prev);
+          setEditForm(f => editItem?.id === id ? { ...f, quantity: String(quantity) } : f);
+        }}
+      />
 
       {/* CSV Import Dialog */}
       <Dialog open={importOpen} onOpenChange={(o) => { if (!o) { setImportOpen(false); resetImport(); } }}>

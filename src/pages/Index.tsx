@@ -1,12 +1,14 @@
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { motion } from "framer-motion";
-import { Plus, Package, Search, MapPin, AlertTriangle, ArrowRight, TrendingUp, Clock } from "lucide-react";
+import { Plus, Package, PackagePlus, Search, MapPin, AlertTriangle, ArrowRight, TrendingUp, Clock } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import AppLayout from "@/components/layout/AppLayout";
 import { StoneItem, StockLog } from "@/lib/store";
 import { useStones } from "@/lib/hooks/useStones";
 import { useLocations } from "@/lib/hooks/useLocations";
 import { useLogs } from "@/lib/hooks/useLogs";
+import RestockDialog from "@/components/RestockDialog";
 import logo from "@/assets/logo.png";
 
 const fadeUp = { hidden: { opacity: 0, y: 16 }, visible: { opacity: 1, y: 0 } };
@@ -94,6 +96,7 @@ export default function HomePage() {
   const { data: stones = [] } = useStones();
   const { data: locations = [] } = useLocations();
   const { data: logs = [] } = useLogs(8);
+  const [restockItem, setRestockItem] = useState<StoneItem | null>(null);
 
   const active = stones.filter(s => s.status === "active");
   const totalQty = active.reduce((a, s) => a + s.quantity, 0);
@@ -182,7 +185,12 @@ export default function HomePage() {
                         <p className="text-sm font-semibold text-foreground">{s.name}</p>
                         <p className="text-xs text-muted-foreground">{s.location}</p>
                       </div>
-                      <span className="font-display font-bold text-destructive text-lg">{s.quantity}</span>
+                      <div className="flex items-center gap-3">
+                        <span className="font-display font-bold text-destructive text-lg">{s.quantity}</span>
+                        <Button size="sm" variant="outline" onClick={() => setRestockItem(s)} aria-label={`Restock ${s.name}`} className="rounded-lg h-8">
+                          <PackagePlus className="h-3.5 w-3.5 mr-1" />Restock
+                        </Button>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -222,6 +230,7 @@ export default function HomePage() {
       </div>
 
       <div className="h-8" />
+      <RestockDialog stone={restockItem} onClose={() => setRestockItem(null)} />
     </AppLayout>
   );
 }

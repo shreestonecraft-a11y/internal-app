@@ -360,6 +360,18 @@ export async function updateStone(id: string, updates: Partial<StoneItem>): Prom
   void updated;
 }
 
+// Adds newly received stock. Atomic RPC: increments quantity and writes the
+// audit log together. Returns the new quantity.
+export async function restockStone(input: { id: string; quantity: number; note?: string }): Promise<number> {
+  const { data, error } = await supabase.rpc('restock_stone', {
+    p_stone_id: input.id,
+    p_quantity: input.quantity,
+    p_note: input.note ?? '',
+  });
+  if (error) throw error;
+  return Number((data as { quantity: number }).quantity);
+}
+
 export async function deleteStone(id: string): Promise<void> {
   // Fetch name + qty BEFORE delete so we can log the action
   const { data: prev } = await supabase

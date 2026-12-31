@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  addStone, bulkAddStones, bulkDeleteStones, deleteStone, getStones, updateStone,
+  addStone, bulkAddStones, bulkDeleteStones, deleteStone, getStones, restockStone, updateStone,
   type StoneItem,
 } from '@/lib/store';
 
@@ -26,6 +26,17 @@ export function useUpdateStone() {
   return useMutation({
     mutationFn: ({ id, updates }: { id: string; updates: Partial<StoneItem> }) =>
       updateStone(id, updates),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: STONES_KEY });
+      qc.invalidateQueries({ queryKey: ['logs'] });
+    },
+  });
+}
+
+export function useRestockStone() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: restockStone,
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: STONES_KEY });
       qc.invalidateQueries({ queryKey: ['logs'] });
